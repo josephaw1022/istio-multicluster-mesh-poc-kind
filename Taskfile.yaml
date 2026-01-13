@@ -1,5 +1,8 @@
 version: '3'
 
+env:
+  PRELOAD_IMAGES: false
+
 tasks:
   default:
     desc: List all available tasks

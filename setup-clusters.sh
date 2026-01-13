@@ -32,17 +32,26 @@ CTX_CLUSTER3="kind-${CLUSTER3}"
 # Versions
 ISTIO_VERSION="1.28.2"
 
+# Set to "true" to preload images into Kind clusters, "false" to skip (controlled via Taskfile.yaml)
+PRELOAD_IMAGES="${PRELOAD_IMAGES:-false}"
+
 # ============================================================================
 # STEP 1: Pull Istio images if not present locally
 # ============================================================================
 log_info "Checking for Istio images locally..."
-if ! podman image exists docker.io/istio/pilot:${ISTIO_VERSION}; then
+if ! docker image inspect docker.io/istio/pilot:${ISTIO_VERSION} >/dev/null 2>&1; then
     log_info "Pulling istio/pilot:${ISTIO_VERSION}..."
-    podman pull docker.io/istio/pilot:${ISTIO_VERSION}
+    if ! docker pull docker.io/istio/pilot:${ISTIO_VERSION}; then
+        log_error "Failed to pull istio/pilot:${ISTIO_VERSION}"
+        exit 1
+    fi
 fi
-if ! podman image exists docker.io/istio/proxyv2:${ISTIO_VERSION}; then
+if ! docker image inspect docker.io/istio/proxyv2:${ISTIO_VERSION} >/dev/null 2>&1; then
     log_info "Pulling istio/proxyv2:${ISTIO_VERSION}..."
-    podman pull docker.io/istio/proxyv2:${ISTIO_VERSION}
+    if ! docker pull docker.io/istio/proxyv2:${ISTIO_VERSION}; then
+        log_error "Failed to pull istio/proxyv2:${ISTIO_VERSION}"
+        exit 1
+    fi
 fi
 
 # ============================================================================
@@ -56,9 +65,13 @@ else
 fi
 
 # Load Istio images into cluster1
-log_info "Loading Istio images into ${CLUSTER1}..."
-kind load docker-image docker.io/istio/pilot:${ISTIO_VERSION} --name "${CLUSTER1}"
-kind load docker-image docker.io/istio/proxyv2:${ISTIO_VERSION} --name "${CLUSTER1}"
+if [ "${PRELOAD_IMAGES}" = "true" ]; then
+    log_info "Loading Istio images into ${CLUSTER1}..."
+    kind load docker-image docker.io/istio/pilot:${ISTIO_VERSION} --name "${CLUSTER1}"
+    kind load docker-image docker.io/istio/proxyv2:${ISTIO_VERSION} --name "${CLUSTER1}"
+else
+    log_info "Skipping image preload for ${CLUSTER1} (PRELOAD_IMAGES=false)"
+fi
 
 # ============================================================================
 # STEP 3: Create cluster2 (Remote)
@@ -71,9 +84,13 @@ else
 fi
 
 # Load Istio images into cluster2
-log_info "Loading Istio images into ${CLUSTER2}..."
-kind load docker-image docker.io/istio/pilot:${ISTIO_VERSION} --name "${CLUSTER2}"
-kind load docker-image docker.io/istio/proxyv2:${ISTIO_VERSION} --name "${CLUSTER2}"
+if [ "${PRELOAD_IMAGES}" = "true" ]; then
+    log_info "Loading Istio images into ${CLUSTER2}..."
+    kind load docker-image docker.io/istio/pilot:${ISTIO_VERSION} --name "${CLUSTER2}"
+    kind load docker-image docker.io/istio/proxyv2:${ISTIO_VERSION} --name "${CLUSTER2}"
+else
+    log_info "Skipping image preload for ${CLUSTER2} (PRELOAD_IMAGES=false)"
+fi
 
 # ============================================================================
 # STEP 4: Create cluster3 (Remote)
@@ -86,42 +103,59 @@ else
 fi
 
 # Load Istio images into cluster3
-log_info "Loading Istio images into ${CLUSTER3}..."
-kind load docker-image docker.io/istio/pilot:${ISTIO_VERSION} --name "${CLUSTER3}"
-kind load docker-image docker.io/istio/proxyv2:${ISTIO_VERSION} --name "${CLUSTER3}"
+if [ "${PRELOAD_IMAGES}" = "true" ]; then
+    log_info "Loading Istio images into ${CLUSTER3}..."
+    kind load docker-image docker.io/istio/pilot:${ISTIO_VERSION} --name "${CLUSTER3}"
+    kind load docker-image docker.io/istio/proxyv2:${ISTIO_VERSION} --name "${CLUSTER3}"
+else
+    log_info "Skipping image preload for ${CLUSTER3} (PRELOAD_IMAGES=false)"
+fi
 
 # ============================================================================
 # STEP 5: Pull and load MetalLB images
 # ============================================================================
 METALLB_VERSION="v0.14.9"
 log_info "Checking for MetalLB images locally..."
-if ! podman image exists quay.io/metallb/controller:${METALLB_VERSION}; then
+if ! docker image inspect quay.io/metallb/controller:${METALLB_VERSION} >/dev/null 2>&1; then
     log_info "Pulling metallb/controller:${METALLB_VERSION}..."
-    podman pull quay.io/metallb/controller:${METALLB_VERSION}
+    if ! docker pull quay.io/metallb/controller:${METALLB_VERSION}; then
+        log_error "Failed to pull metallb/controller:${METALLB_VERSION}"
+        exit 1
+    fi
 fi
-if ! podman image exists quay.io/metallb/speaker:${METALLB_VERSION}; then
+if ! docker image inspect quay.io/metallb/speaker:${METALLB_VERSION} >/dev/null 2>&1; then
     log_info "Pulling metallb/speaker:${METALLB_VERSION}..."
-    podman pull quay.io/metallb/speaker:${METALLB_VERSION}
+    if ! docker pull quay.io/metallb/speaker:${METALLB_VERSION}; then
+        log_error "Failed to pull metallb/speaker:${METALLB_VERSION}"
+        exit 1
+    fi
 fi
-if ! podman image exists quay.io/frrouting/frr:9.1.0; then
+if ! docker image inspect quay.io/frrouting/frr:9.1.0 >/dev/null 2>&1; then
     log_info "Pulling frrouting/frr:9.1.0..."
-    podman pull quay.io/frrouting/frr:9.1.0
+    if ! docker pull quay.io/frrouting/frr:9.1.0; then
+        log_error "Failed to pull frrouting/frr:9.1.0"
+        exit 1
+    fi
 fi
 
-log_info "Loading MetalLB images into ${CLUSTER1}..."
-kind load docker-image quay.io/metallb/controller:${METALLB_VERSION} --name "${CLUSTER1}"
-kind load docker-image quay.io/metallb/speaker:${METALLB_VERSION} --name "${CLUSTER1}"
-kind load docker-image quay.io/frrouting/frr:9.1.0 --name "${CLUSTER1}"
+if [ "${PRELOAD_IMAGES}" = "true" ]; then
+    log_info "Loading MetalLB images into ${CLUSTER1}..."
+    kind load docker-image quay.io/metallb/controller:${METALLB_VERSION} --name "${CLUSTER1}"
+    kind load docker-image quay.io/metallb/speaker:${METALLB_VERSION} --name "${CLUSTER1}"
+    kind load docker-image quay.io/frrouting/frr:9.1.0 --name "${CLUSTER1}"
 
-log_info "Loading MetalLB images into ${CLUSTER2}..."
-kind load docker-image quay.io/metallb/controller:${METALLB_VERSION} --name "${CLUSTER2}"
-kind load docker-image quay.io/metallb/speaker:${METALLB_VERSION} --name "${CLUSTER2}"
-kind load docker-image quay.io/frrouting/frr:9.1.0 --name "${CLUSTER2}"
+    log_info "Loading MetalLB images into ${CLUSTER2}..."
+    kind load docker-image quay.io/metallb/controller:${METALLB_VERSION} --name "${CLUSTER2}"
+    kind load docker-image quay.io/metallb/speaker:${METALLB_VERSION} --name "${CLUSTER2}"
+    kind load docker-image quay.io/frrouting/frr:9.1.0 --name "${CLUSTER2}"
 
-log_info "Loading MetalLB images into ${CLUSTER3}..."
-kind load docker-image quay.io/metallb/controller:${METALLB_VERSION} --name "${CLUSTER3}"
-kind load docker-image quay.io/metallb/speaker:${METALLB_VERSION} --name "${CLUSTER3}"
-kind load docker-image quay.io/frrouting/frr:9.1.0 --name "${CLUSTER3}"
+    log_info "Loading MetalLB images into ${CLUSTER3}..."
+    kind load docker-image quay.io/metallb/controller:${METALLB_VERSION} --name "${CLUSTER3}"
+    kind load docker-image quay.io/metallb/speaker:${METALLB_VERSION} --name "${CLUSTER3}"
+    kind load docker-image quay.io/frrouting/frr:9.1.0 --name "${CLUSTER3}"
+else
+    log_info "Skipping MetalLB image preload for all clusters (PRELOAD_IMAGES=false)"
+fi
 
 # ============================================================================
 # STEP 6: Install MetalLB on cluster1
@@ -157,7 +191,7 @@ kubectl rollout status daemonset/speaker -n metallb-system --timeout=300s --cont
 # STEP 9: Configure MetalLB IP pools for all clusters
 # ============================================================================
 log_info "Detecting kind network IP range..."
-KIND_SUBNET=$(podman network inspect kind | jq -r '.[0].subnets[] | select(.subnet | test("^[0-9]")) | .subnet')
+KIND_SUBNET=$(docker network inspect kind | jq -r '.[0].IPAM.Config[] | select(.Subnet | test("^[0-9]+\\.[0-9]+")) | .Subnet')
 
 if [ -z "${KIND_SUBNET:-}" ]; then
     log_warn "Could not detect kind network subnet, using default 10.89.0.0/24"
@@ -458,7 +492,7 @@ EOF
 log_info "Attaching ${CLUSTER2} as remote cluster of ${CLUSTER1}..."
 
 # Get cluster2's control-plane IP (not localhost) so cluster1's istiod can reach it
-CLUSTER2_API_SERVER="https://$(podman network inspect kind | jq -r '.[0].containers | to_entries[] | select(.value.name == "cluster2-control-plane") | .value.interfaces.eth0.subnets[] | select(.ipnet | test("^10")) | .ipnet' | cut -d'/' -f1):6443"
+CLUSTER2_API_SERVER="https://$(docker inspect cluster2-control-plane | jq -r '.[0].NetworkSettings.Networks.kind.IPAddress'):6443"
 
 log_info "Using cluster2 API server: ${CLUSTER2_API_SERVER}"
 
@@ -581,7 +615,7 @@ EOF
 log_info "Attaching ${CLUSTER3} as remote cluster of ${CLUSTER1}..."
 
 # Get cluster3's control-plane IP (not localhost) so cluster1's istiod can reach it
-CLUSTER3_API_SERVER="https://$(podman network inspect kind | jq -r '.[0].containers | to_entries[] | select(.value.name == "cluster3-control-plane") | .value.interfaces.eth0.subnets[] | select(.ipnet | test("^10")) | .ipnet' | cut -d'/' -f1):6443"
+CLUSTER3_API_SERVER="https://$(docker inspect cluster3-control-plane | jq -r '.[0].NetworkSettings.Networks.kind.IPAddress'):6443"
 
 log_info "Using cluster3 API server: ${CLUSTER3_API_SERVER}"
 
