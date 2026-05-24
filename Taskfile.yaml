@@ -81,13 +81,23 @@ tasks:
       - kubectl delete clusterrole -l app.kubernetes.io/instance=kiali-remote-access --context kind-cluster3 --interactive=false || true
       - kubectl delete clusterrolebinding kiali-remote-access --context kind-cluster2 --interactive=false || true
       - kubectl delete clusterrolebinding kiali-remote-access --context kind-cluster3 --interactive=false || true
+      # Delete Gateway API CRDs from all clusters
+      - kubectl delete -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/standard-install.yaml --context kind-cluster1 --interactive=false || true
+      - kubectl delete -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/standard-install.yaml --context kind-cluster2 --interactive=false || true
+      - kubectl delete -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/standard-install.yaml --context kind-cluster3 --interactive=false || true
       # Uninstall Istio from all clusters
       - istioctl uninstall --purge -y --context kind-cluster3 || true
       - istioctl uninstall --purge -y --context kind-cluster2 || true
       - istioctl uninstall --purge -y --context kind-cluster1 || true
-      # Delete Istio remote secrets
+      # Delete Istio remote secrets from all clusters
+      - kubectl delete secret istio-remote-secret-cluster1 -n istio-system --context kind-cluster2 --interactive=false || true
+      - kubectl delete secret istio-remote-secret-cluster3 -n istio-system --context kind-cluster2 --interactive=false || true
+      - kubectl delete secret istio-remote-secret-cluster1 -n istio-system --context kind-cluster3 --interactive=false || true
+      - kubectl delete secret istio-remote-secret-cluster2 -n istio-system --context kind-cluster3 --interactive=false || true
       - kubectl delete secret istio-remote-secret-cluster2 -n istio-system --context kind-cluster1 --interactive=false || true
       - kubectl delete secret istio-remote-secret-cluster3 -n istio-system --context kind-cluster1 --interactive=false || true
+      # Clean generated certificates
+      - rm -rf certs || true
       # Delete istio-system namespace from all clusters
       - kubectl delete namespace istio-system --context kind-cluster1 --interactive=false || true
       - kubectl delete namespace istio-system --context kind-cluster2 --interactive=false || true

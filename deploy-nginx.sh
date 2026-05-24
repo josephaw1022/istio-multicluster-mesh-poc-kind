@@ -75,9 +75,13 @@ kubectl create --context="${CTX_CLUSTER1}" namespace "${NAMESPACE}" 2>/dev/null 
 kubectl create --context="${CTX_CLUSTER2}" namespace "${NAMESPACE}" 2>/dev/null || true
 kubectl create --context="${CTX_CLUSTER3}" namespace "${NAMESPACE}" 2>/dev/null || true
 
-kubectl label --context="${CTX_CLUSTER1}" namespace "${NAMESPACE}" istio-injection=enabled --overwrite
-kubectl label --context="${CTX_CLUSTER2}" namespace "${NAMESPACE}" istio-injection=enabled --overwrite
-kubectl label --context="${CTX_CLUSTER3}" namespace "${NAMESPACE}" istio-injection=enabled --overwrite
+kubectl label --context="${CTX_CLUSTER1}" namespace "${NAMESPACE}" istio-injection- || true
+kubectl label --context="${CTX_CLUSTER2}" namespace "${NAMESPACE}" istio-injection- || true
+kubectl label --context="${CTX_CLUSTER3}" namespace "${NAMESPACE}" istio-injection- || true
+
+kubectl label --context="${CTX_CLUSTER1}" namespace "${NAMESPACE}" istio.io/dataplane-mode=ambient --overwrite
+kubectl label --context="${CTX_CLUSTER2}" namespace "${NAMESPACE}" istio.io/dataplane-mode=ambient --overwrite
+kubectl label --context="${CTX_CLUSTER3}" namespace "${NAMESPACE}" istio.io/dataplane-mode=ambient --overwrite
 
 # ============================================================================
 # Deploy HelloWorld service to all clusters
