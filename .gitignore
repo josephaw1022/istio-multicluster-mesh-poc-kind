@@ -33,3 +33,5 @@ temp/
 *.key
 *.crt
 *.csr
+certs/
+

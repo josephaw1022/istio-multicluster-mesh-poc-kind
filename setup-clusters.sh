@@ -127,7 +127,7 @@ kind load docker-image quay.io/frrouting/frr:9.1.0 --name "${CLUSTER3}"
 # STEP 6: Install MetalLB on cluster1
 # ============================================================================
 log_info "Installing MetalLB on ${CLUSTER1}..."
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml --context "${CTX_CLUSTER1}"
+kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml --context "${CTX_CLUSTER1}" --server-side=false
 
 log_info "Waiting for MetalLB controller to be ready on ${CLUSTER1}..."
 kubectl wait --for=condition=available deployment/controller -n metallb-system --timeout=300s --context "${CTX_CLUSTER1}"
@@ -137,7 +137,7 @@ kubectl rollout status daemonset/speaker -n metallb-system --timeout=300s --cont
 # STEP 7: Install MetalLB on cluster2
 # ============================================================================
 log_info "Installing MetalLB on ${CLUSTER2}..."
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml --context "${CTX_CLUSTER2}"
+kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml --context "${CTX_CLUSTER2}" --server-side=false
 
 log_info "Waiting for MetalLB controller to be ready on ${CLUSTER2}..."
 kubectl wait --for=condition=available deployment/controller -n metallb-system --timeout=300s --context "${CTX_CLUSTER2}"
@@ -147,7 +147,7 @@ kubectl rollout status daemonset/speaker -n metallb-system --timeout=300s --cont
 # STEP 8: Install MetalLB on cluster3
 # ============================================================================
 log_info "Installing MetalLB on ${CLUSTER3}..."
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml --context "${CTX_CLUSTER3}"
+kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml --context "${CTX_CLUSTER3}" --server-side=false
 
 log_info "Waiting for MetalLB controller to be ready on ${CLUSTER3}..."
 kubectl wait --for=condition=available deployment/controller -n metallb-system --timeout=300s --context "${CTX_CLUSTER3}"
@@ -239,41 +239,77 @@ spec:
 EOF
 
 # ============================================================================
-# STEP 10: Configure cluster1 as primary
+# STEP 9.5: Configure Shared Root CA and Gateway API CRDs for Ambient Mesh
 # ============================================================================
-log_info "Configuring ${CLUSTER1} as primary..."
+log_info "Generating shared root and intermediate CA certificates..."
+mkdir -p certs
+
+# 1. Generate Root CA
+if [ ! -f certs/root-key.pem ]; then
+    openssl req -x509 -sha256 -nodes -days 3650 -newkey rsa:2048 \
+        -subj "/O=Istio/CN=Root CA" \
+        -keyout certs/root-key.pem -out certs/root-cert.pem
+fi
+
+# 2. Generate Intermediate CAs for each cluster
+for c in "${CLUSTER1}" "${CLUSTER2}" "${CLUSTER3}"; do
+    mkdir -p "certs/${c}"
+    cp certs/root-cert.pem "certs/${c}/root-cert.pem"
+    
+    openssl req -out "certs/${c}/cluster-ca.csr" -newkey rsa:2048 -nodes \
+        -keyout "certs/${c}/ca-key.pem" \
+        -subj "/O=Istio/CN=Intermediate CA ${c}"
+    
+    openssl x509 -req -sha256 -days 3650 \
+        -in "certs/${c}/cluster-ca.csr" \
+        -CA certs/root-cert.pem -CAkey certs/root-key.pem \
+        -CAcreateserial -out "certs/${c}/ca-cert.pem" \
+        -extfile <(printf "basicConstraints=critical,CA:true,pathlen:0\nkeyUsage=critical,digitalSignature,keyCertSign,cRLSign")
+    
+    cat "certs/${c}/ca-cert.pem" certs/root-cert.pem > "certs/${c}/cert-chain.pem"
+done
+
+# Apply CA certificates to all clusters
+for c in "${CLUSTER1}" "${CLUSTER2}" "${CLUSTER3}"; do
+    ctx="kind-${c}"
+    log_info "Applying CA certificates to ${c}..."
+    kubectl --context="${ctx}" create namespace istio-system || true
+    kubectl --context="${ctx}" delete secret cacerts -n istio-system --ignore-not-found
+    kubectl --context="${ctx}" create secret generic cacerts -n istio-system \
+        --from-file="certs/${c}/ca-cert.pem" \
+        --from-file="certs/${c}/ca-key.pem" \
+        --from-file="certs/${c}/root-cert.pem" \
+        --from-file="certs/${c}/cert-chain.pem"
+done
+
+# Apply Kubernetes Gateway API CRDs to all clusters
+log_info "Installing Kubernetes Gateway API CRDs on all clusters..."
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/standard-install.yaml --context "${CTX_CLUSTER1}"
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/standard-install.yaml --context "${CTX_CLUSTER2}"
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/standard-install.yaml --context "${CTX_CLUSTER3}"
+
+# ============================================================================
+# STEP 10: Configure cluster1 as primary (Ambient Profile)
+# ============================================================================
+log_info "Installing Istio (Ambient Profile) on ${CLUSTER1}..."
 
 cat <<EOF | istioctl install --context="${CTX_CLUSTER1}" -y -f -
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
-  components:
-    ingressGateways:
-      - name: istio-ingressgateway
-        enabled: true
-        k8s:
-          service:
-            type: NodePort
-            ports:
-              - name: http2
-                port: 80
-                targetPort: 8080
-                nodePort: 30080
-              - name: https
-                port: 443
-                targetPort: 8443
-                nodePort: 30443
+  profile: ambient
   values:
     global:
       meshID: mesh1
       multiCluster:
         clusterName: cluster1
       network: network1
-      externalIstiod: true
 EOF
 
-log_info "Waiting for istiod to be ready..."
+log_info "Waiting for Istio components to be ready on ${CLUSTER1}..."
 kubectl rollout status deployment/istiod -n istio-system --timeout=300s --context "${CTX_CLUSTER1}"
+kubectl rollout status daemonset/ztunnel -n istio-system --timeout=300s --context "${CTX_CLUSTER1}"
+kubectl rollout status daemonset/istio-cni-node -n istio-system --timeout=300s --context "${CTX_CLUSTER1}"
 
 # ============================================================================
 # STEP 11: Install east-west gateway on cluster1
@@ -308,12 +344,9 @@ spec:
               - name: tls
                 port: 15443
                 targetPort: 15443
-              - name: tls-istiod
-                port: 15012
-                targetPort: 15012
-              - name: tls-webhook
-                port: 15017
-                targetPort: 15017
+              - name: hbone
+                port: 15008
+                targetPort: 15008
   values:
     gateways:
       istio-ingressgateway:
@@ -322,75 +355,14 @@ spec:
       network: network1
 EOF
 
-log_info "Waiting for east-west gateway to get an external IP..."
+log_info "Waiting for east-west gateway on ${CLUSTER1} to get an external IP..."
 kubectl --context="${CTX_CLUSTER1}" wait --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' \
     svc/istio-eastwestgateway -n istio-system --timeout=300s || true
 
 kubectl --context="${CTX_CLUSTER1}" get svc istio-eastwestgateway -n istio-system
 
 # ============================================================================
-# STEP 12: Expose control plane in cluster1
-# ============================================================================
-log_info "Exposing control plane in ${CLUSTER1}..."
-
-cat <<EOF | kubectl apply --context="${CTX_CLUSTER1}" -n istio-system -f -
-apiVersion: networking.istio.io/v1
-kind: Gateway
-metadata:
-  name: istiod-gateway
-spec:
-  selector:
-    istio: eastwestgateway
-  servers:
-    - port:
-        name: tls-istiod
-        number: 15012
-        protocol: tls
-      tls:
-        mode: PASSTHROUGH
-      hosts:
-        - "*"
-    - port:
-        name: tls-istiodwebhook
-        number: 15017
-        protocol: tls
-      tls:
-        mode: PASSTHROUGH
-      hosts:
-        - "*"
----
-apiVersion: networking.istio.io/v1
-kind: VirtualService
-metadata:
-  name: istiod-vs
-spec:
-  hosts:
-  - "*"
-  gateways:
-  - istiod-gateway
-  tls:
-  - match:
-    - port: 15012
-      sniHosts:
-      - "*"
-    route:
-    - destination:
-        host: istiod.istio-system.svc.cluster.local
-        port:
-          number: 15012
-  - match:
-    - port: 15017
-      sniHosts:
-      - "*"
-    route:
-    - destination:
-        host: istiod.istio-system.svc.cluster.local
-        port:
-          number: 443
-EOF
-
-# ============================================================================
-# STEP 13: Expose services via east-west gateway on cluster1
+# STEP 12: Expose services via east-west gateway on cluster1
 # ============================================================================
 log_info "Exposing services via east-west gateway in ${CLUSTER1}..."
 
@@ -414,62 +386,30 @@ spec:
 EOF
 
 # ============================================================================
-# STEP 14: Set control plane cluster for cluster2
+# STEP 13: Configure cluster2 as primary (Ambient Profile)
 # ============================================================================
-log_info "Setting control plane cluster for ${CLUSTER2}..."
-
-kubectl --context="${CTX_CLUSTER2}" create namespace istio-system || true
-kubectl --context="${CTX_CLUSTER2}" annotate namespace istio-system \
-    topology.istio.io/controlPlaneClusters=cluster1 --overwrite
-
-# ============================================================================
-# STEP 15: Configure cluster2 as remote
-# ============================================================================
-log_info "Getting discovery address from ${CLUSTER1}'s east-west gateway..."
-
-DISCOVERY_ADDRESS=$(kubectl \
-    --context="${CTX_CLUSTER1}" \
-    -n istio-system get svc istio-eastwestgateway \
-    -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-
-log_info "Discovery address: ${DISCOVERY_ADDRESS}"
-
-log_info "Configuring ${CLUSTER2} as remote..."
+log_info "Installing Istio (Ambient Profile) on ${CLUSTER2}..."
 
 cat <<EOF | istioctl install --context="${CTX_CLUSTER2}" -y -f -
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
-  profile: remote
+  profile: ambient
   values:
-    istiodRemote:
-      injectionPath: /inject/cluster/cluster2/net/network2
     global:
       meshID: mesh1
       multiCluster:
         clusterName: cluster2
       network: network2
-      remotePilotAddress: ${DISCOVERY_ADDRESS}
 EOF
 
-# ============================================================================
-# STEP 16: Attach cluster2 as remote cluster of cluster1
-# ============================================================================
-log_info "Attaching ${CLUSTER2} as remote cluster of ${CLUSTER1}..."
-
-# Get cluster2's control-plane IP (not localhost) so cluster1's istiod can reach it
-CLUSTER2_API_SERVER="https://$(podman network inspect kind | jq -r '.[0].containers | to_entries[] | select(.value.name == "cluster2-control-plane") | .value.interfaces.eth0.subnets[] | select(.ipnet | test("^10")) | .ipnet' | cut -d'/' -f1):6443"
-
-log_info "Using cluster2 API server: ${CLUSTER2_API_SERVER}"
-
-istioctl create-remote-secret \
-    --context="${CTX_CLUSTER2}" \
-    --name=cluster2 \
-    --server="${CLUSTER2_API_SERVER}" | \
-    kubectl apply -f - --context="${CTX_CLUSTER1}"
+log_info "Waiting for Istio components to be ready on ${CLUSTER2}..."
+kubectl rollout status deployment/istiod -n istio-system --timeout=300s --context "${CTX_CLUSTER2}"
+kubectl rollout status daemonset/ztunnel -n istio-system --timeout=300s --context "${CTX_CLUSTER2}"
+kubectl rollout status daemonset/istio-cni-node -n istio-system --timeout=300s --context "${CTX_CLUSTER2}"
 
 # ============================================================================
-# STEP 17: Install east-west gateway on cluster2
+# STEP 14: Install east-west gateway on cluster2
 # ============================================================================
 log_info "Installing east-west gateway on ${CLUSTER2}..."
 
@@ -501,12 +441,9 @@ spec:
               - name: tls
                 port: 15443
                 targetPort: 15443
-              - name: tls-istiod
-                port: 15012
-                targetPort: 15012
-              - name: tls-webhook
-                port: 15017
-                targetPort: 15017
+              - name: hbone
+                port: 15008
+                targetPort: 15008
   values:
     gateways:
       istio-ingressgateway:
@@ -515,14 +452,14 @@ spec:
       network: network2
 EOF
 
-log_info "Waiting for east-west gateway to get an external IP on ${CLUSTER2}..."
+log_info "Waiting for east-west gateway on ${CLUSTER2} to get an external IP..."
 kubectl --context="${CTX_CLUSTER2}" wait --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' \
     svc/istio-eastwestgateway -n istio-system --timeout=300s || true
 
 kubectl --context="${CTX_CLUSTER2}" get svc istio-eastwestgateway -n istio-system
 
 # ============================================================================
-# STEP 18: Expose services via east-west gateway on cluster2
+# STEP 15: Expose services via east-west gateway on cluster2
 # ============================================================================
 log_info "Exposing services via east-west gateway in ${CLUSTER2}..."
 
@@ -546,53 +483,30 @@ spec:
 EOF
 
 # ============================================================================
-# STEP 19: Set control plane cluster for cluster3
+# STEP 16: Configure cluster3 as primary (Ambient Profile)
 # ============================================================================
-log_info "Setting control plane cluster for ${CLUSTER3}..."
-
-kubectl --context="${CTX_CLUSTER3}" create namespace istio-system || true
-kubectl --context="${CTX_CLUSTER3}" annotate namespace istio-system \
-    topology.istio.io/controlPlaneClusters=cluster1 --overwrite
-
-# ============================================================================
-# STEP 20: Configure cluster3 as remote
-# ============================================================================
-log_info "Configuring ${CLUSTER3} as remote..."
+log_info "Installing Istio (Ambient Profile) on ${CLUSTER3}..."
 
 cat <<EOF | istioctl install --context="${CTX_CLUSTER3}" -y -f -
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
-  profile: remote
+  profile: ambient
   values:
-    istiodRemote:
-      injectionPath: /inject/cluster/cluster3/net/network3
     global:
       meshID: mesh1
       multiCluster:
         clusterName: cluster3
       network: network3
-      remotePilotAddress: ${DISCOVERY_ADDRESS}
 EOF
 
-# ============================================================================
-# STEP 21: Attach cluster3 as remote cluster of cluster1
-# ============================================================================
-log_info "Attaching ${CLUSTER3} as remote cluster of ${CLUSTER1}..."
-
-# Get cluster3's control-plane IP (not localhost) so cluster1's istiod can reach it
-CLUSTER3_API_SERVER="https://$(podman network inspect kind | jq -r '.[0].containers | to_entries[] | select(.value.name == "cluster3-control-plane") | .value.interfaces.eth0.subnets[] | select(.ipnet | test("^10")) | .ipnet' | cut -d'/' -f1):6443"
-
-log_info "Using cluster3 API server: ${CLUSTER3_API_SERVER}"
-
-istioctl create-remote-secret \
-    --context="${CTX_CLUSTER3}" \
-    --name=cluster3 \
-    --server="${CLUSTER3_API_SERVER}" | \
-    kubectl apply -f - --context="${CTX_CLUSTER1}"
+log_info "Waiting for Istio components to be ready on ${CLUSTER3}..."
+kubectl rollout status deployment/istiod -n istio-system --timeout=300s --context "${CTX_CLUSTER3}"
+kubectl rollout status daemonset/ztunnel -n istio-system --timeout=300s --context "${CTX_CLUSTER3}"
+kubectl rollout status daemonset/istio-cni-node -n istio-system --timeout=300s --context "${CTX_CLUSTER3}"
 
 # ============================================================================
-# STEP 22: Install east-west gateway on cluster3
+# STEP 17: Install east-west gateway on cluster3
 # ============================================================================
 log_info "Installing east-west gateway on ${CLUSTER3}..."
 
@@ -624,12 +538,9 @@ spec:
               - name: tls
                 port: 15443
                 targetPort: 15443
-              - name: tls-istiod
-                port: 15012
-                targetPort: 15012
-              - name: tls-webhook
-                port: 15017
-                targetPort: 15017
+              - name: hbone
+                port: 15008
+                targetPort: 15008
   values:
     gateways:
       istio-ingressgateway:
@@ -638,14 +549,14 @@ spec:
       network: network3
 EOF
 
-log_info "Waiting for east-west gateway to get an external IP on ${CLUSTER3}..."
+log_info "Waiting for east-west gateway on ${CLUSTER3} to get an external IP..."
 kubectl --context="${CTX_CLUSTER3}" wait --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' \
     svc/istio-eastwestgateway -n istio-system --timeout=300s || true
 
 kubectl --context="${CTX_CLUSTER3}" get svc istio-eastwestgateway -n istio-system
 
 # ============================================================================
-# STEP 23: Expose services via east-west gateway on cluster3
+# STEP 18: Expose services via east-west gateway on cluster3
 # ============================================================================
 log_info "Exposing services via east-west gateway in ${CLUSTER3}..."
 
@@ -669,7 +580,33 @@ spec:
 EOF
 
 # ============================================================================
-# STEP 24: Verify Installation
+# STEP 19: Configure Bidirectional Endpoint Discovery (Remote Secrets)
+# ============================================================================
+log_info "Configuring mutual remote secrets exchange..."
+
+# Get cluster control-plane IPs within the podman kind network
+CLUSTER1_API_SERVER="https://$(podman network inspect kind | jq -r '.[0].containers | to_entries[] | select(.value.name == "cluster1-control-plane") | .value.interfaces.eth0.subnets[] | select(.ipnet | test("^10")) | .ipnet' | cut -d'/' -f1):6443"
+CLUSTER2_API_SERVER="https://$(podman network inspect kind | jq -r '.[0].containers | to_entries[] | select(.value.name == "cluster2-control-plane") | .value.interfaces.eth0.subnets[] | select(.ipnet | test("^10")) | .ipnet' | cut -d'/' -f1):6443"
+CLUSTER3_API_SERVER="https://$(podman network inspect kind | jq -r '.[0].containers | to_entries[] | select(.value.name == "cluster3-control-plane") | .value.interfaces.eth0.subnets[] | select(.ipnet | test("^10")) | .ipnet' | cut -d'/' -f1):6443"
+
+log_info "Cluster1 API: ${CLUSTER1_API_SERVER}"
+log_info "Cluster2 API: ${CLUSTER2_API_SERVER}"
+log_info "Cluster3 API: ${CLUSTER3_API_SERVER}"
+
+# cluster1 secret -> cluster2, cluster3
+istioctl create-remote-secret --context="${CTX_CLUSTER1}" --name=cluster1 --server="${CLUSTER1_API_SERVER}" | kubectl apply -f - --context="${CTX_CLUSTER2}"
+istioctl create-remote-secret --context="${CTX_CLUSTER1}" --name=cluster1 --server="${CLUSTER1_API_SERVER}" | kubectl apply -f - --context="${CTX_CLUSTER3}"
+
+# cluster2 secret -> cluster1, cluster3
+istioctl create-remote-secret --context="${CTX_CLUSTER2}" --name=cluster2 --server="${CLUSTER2_API_SERVER}" | kubectl apply -f - --context="${CTX_CLUSTER1}"
+istioctl create-remote-secret --context="${CTX_CLUSTER2}" --name=cluster2 --server="${CLUSTER2_API_SERVER}" | kubectl apply -f - --context="${CTX_CLUSTER3}"
+
+# cluster3 secret -> cluster1, cluster2
+istioctl create-remote-secret --context="${CTX_CLUSTER3}" --name=cluster3 --server="${CLUSTER3_API_SERVER}" | kubectl apply -f - --context="${CTX_CLUSTER1}"
+istioctl create-remote-secret --context="${CTX_CLUSTER3}" --name=cluster3 --server="${CLUSTER3_API_SERVER}" | kubectl apply -f - --context="${CTX_CLUSTER2}"
+
+# ============================================================================
+# STEP 20: Verify Installation
 # ============================================================================
 log_info "Verifying multi-cluster installation..."
 
@@ -678,27 +615,30 @@ log_info "${CLUSTER1} (Primary) Status:"
 kubectl get pods -n istio-system --context "${CTX_CLUSTER1}"
 
 echo ""
-log_info "${CLUSTER2} (Remote) Status:"
+log_info "${CLUSTER2} (Primary) Status:"
 kubectl get pods -n istio-system --context "${CTX_CLUSTER2}"
 
 echo ""
-log_info "${CLUSTER3} (Remote) Status:"
+log_info "${CLUSTER3} (Primary) Status:"
 kubectl get pods -n istio-system --context "${CTX_CLUSTER3}"
 
-echo ""
-log_info "Verifying remote clusters..."
-istioctl remote-clusters --context="${CTX_CLUSTER1}"
+# ============================================================================
+# STEP 21: Enable Ambient Mode on default namespace
+# ============================================================================
+log_info "Enabling Ambient Mode on default namespace for all clusters..."
+
+# Remove traditional injection labels if they exist
+kubectl label namespace default istio-injection- --context "${CTX_CLUSTER1}" || true
+kubectl label namespace default istio-injection- --context "${CTX_CLUSTER2}" || true
+kubectl label namespace default istio-injection- --context "${CTX_CLUSTER3}" || true
+
+# Label namespace for Ambient dataplane mode
+kubectl label namespace default istio.io/dataplane-mode=ambient --overwrite --context "${CTX_CLUSTER1}"
+kubectl label namespace default istio.io/dataplane-mode=ambient --overwrite --context "${CTX_CLUSTER2}"
+kubectl label namespace default istio.io/dataplane-mode=ambient --overwrite --context "${CTX_CLUSTER3}"
 
 # ============================================================================
-# STEP 25: Enable Sidecar Injection
-# ============================================================================
-log_info "Enabling sidecar injection on default namespace for all clusters..."
-kubectl label namespace default istio-injection=enabled --overwrite --context "${CTX_CLUSTER1}"
-kubectl label namespace default istio-injection=enabled --overwrite --context "${CTX_CLUSTER2}"
-kubectl label namespace default istio-injection=enabled --overwrite --context "${CTX_CLUSTER3}"
-
-# ============================================================================
-# STEP 26: Create Gateway for *.localhost
+# STEP 22: Create Gateway for *.localhost on cluster1
 # ============================================================================
 log_info "Creating Gateway for *.localhost on ${CLUSTER1}..."
 
@@ -725,14 +665,12 @@ EOF
 # ============================================================================
 echo ""
 echo "============================================================================"
-log_info "Multi-cluster Istio setup complete!"
+log_info "Multi-cluster Istio Ambient Mesh setup complete!"
 echo "============================================================================"
 echo ""
-echo "Primary Cluster:  ${CTX_CLUSTER1}"
-echo "Remote Cluster 1: ${CTX_CLUSTER2}"
-echo "Remote Cluster 2: ${CTX_CLUSTER3}"
-echo ""
-echo "East-West Gateway IP: ${DISCOVERY_ADDRESS}"
+echo "Primary Cluster 1 (ambient): ${CTX_CLUSTER1}"
+echo "Primary Cluster 2 (ambient): ${CTX_CLUSTER2}"
+echo "Primary Cluster 3 (ambient): ${CTX_CLUSTER3}"
 echo ""
 echo "To switch contexts:"
 echo "  kubectl config use-context ${CTX_CLUSTER1}"
@@ -740,5 +678,7 @@ echo "  kubectl config use-context ${CTX_CLUSTER2}"
 echo "  kubectl config use-context ${CTX_CLUSTER3}"
 echo ""
 echo "To verify the mesh:"
-echo "  istioctl remote-clusters --context ${CTX_CLUSTER1}"
+echo "  kubectl get daemonset -n istio-system --context ${CTX_CLUSTER1}"
+echo "  kubectl get daemonset -n istio-system --context ${CTX_CLUSTER2}"
+echo "  kubectl get daemonset -n istio-system --context ${CTX_CLUSTER3}"
 echo ""
